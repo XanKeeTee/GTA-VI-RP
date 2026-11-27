@@ -54,9 +54,17 @@ if (![roles.moderator, roles.admin, ...staffRoles].every(id => /^\d{17,20}$/.tes
     || adminRoles.includes(roles.moderator)) {
   throw new Error('Configura IDs válidos para los rangos de staff, Moderador y Administrador.');
 }
-const accessGroup = category => category === 'apelacion' ? 'apelacion'
-  : ['ck', 'donacion'].includes(category) ? 'restricted' : 'general';
-const groupRoles = { general: staffRoles, apelacion: moderatorRoles, restricted: adminRoles };
+const accessGroup = category => {
+  if (category === 'donacion') return 'donacion';
+  if (category === 'apelacion') return 'apelacion';
+  return category === 'ck' ? 'restricted' : 'general';
+};
+const groupRoles = {
+  general: staffRoles,
+  apelacion: moderatorRoles,
+  restricted: adminRoles,
+  donacion: [roles.lead, roles.founder].filter(Boolean),
+};
 const readCategories = interaction => JSON.stringify(Object.keys(categories).filter(category => canManage(interaction, category)));
 
 mkdirSync('data', { recursive: true });

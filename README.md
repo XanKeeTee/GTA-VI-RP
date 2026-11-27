@@ -67,7 +67,7 @@ Configura seis foros privados y permite al bot publicar y gestionar hilos. Mant�
 | TICKET_REPORT_FORUM_ID | archivo-reportes | Todo el staff |
 | TICKET_APPEAL_FORUM_ID | archivo-apelaciones | Moderador en adelante |
 | TICKET_CK_FORUM_ID | archivo-ck | Administrador en adelante |
-| TICKET_DONATION_FORUM_ID | archivo-donaciones | Administrador en adelante |
+| TICKET_DONATION_FORUM_ID | archivo-donaciones | Encargado de Staff y Fundador |
 
 Al arrancar, el bot vuelve a aplicar los permisos a los tickets abiertos de su base de datos. Los mensajes y publicaciones que ya existan en el foro anterior conservan los permisos de ese foro. Si hay expedientes sensibles antiguos, mantén ese foro privado para Administración y usa un foro general nuevo.
 
