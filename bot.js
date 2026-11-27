@@ -1,3 +1,4 @@
+import { createWhitelist, whitelistCommand, whitelistResultCommand } from './whitelist.js';
 import { formRows, openingDescription } from './forms.js';
 import { channelName, options, transcript } from './presentation.js';
 import { mkdirSync } from 'node:fs';
@@ -9,6 +10,7 @@ import {
 } from 'discord.js';
 
 const { DISCORD_TOKEN, GUILD_ID, STAFF_ROLE_ID, TICKET_CATEGORY_ID, TICKET_REVIEW_CATEGORY_ID, TICKET_FEEDBACK_FORUM_ID } = process.env;
+const MEMBER_LOG_CHANNEL_ID = process.env.MEMBER_LOG_CHANNEL_ID || '1575647527334715424';
 if (!DISCORD_TOKEN || ![GUILD_ID, STAFF_ROLE_ID, TICKET_CATEGORY_ID, TICKET_REVIEW_CATEGORY_ID].every(id => /^\d{17,20}$/.test(id))) {
   throw new Error('Completa .env siguiendo .env.example.');
 }
@@ -129,12 +131,15 @@ function writeTicket(update, audit) {
 }
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
   partials: [Partials.Message],
   allowedMentions: { parse: [] },
 });
 const selectPlayer = option => option.setName('usuario').setDescription('Cuenta de Discord del jugador').setRequired(true);
+const handleWhitelist = createWhitelist(db, interaction => isStaff(interaction));
 const commands = [
+  whitelistCommand,
+  whitelistResultCommand,
   new SlashCommandBuilder().setName('invitar-sancionador').setDescription('Invita a la apelación al miembro de soporte que registró la sanción'),
 
   new SlashCommandBuilder().setName('enviar-a-revision').setDescription('Envía este ticket al foro de fallos y sugerencias')
@@ -166,17 +171,28 @@ commands.push(new SlashCommandBuilder().setName('ficha-ticket')
   .setDescription('Publica o actualiza la ficha del ticket de este canal'));
 
 const archiveForums = {};
+let memberLogChannel;
 let ready = false;
 client.once(Events.ClientReady, async () => {
   try {
     const guild = await client.guilds.fetch(GUILD_ID);
-    const [guildRoles, category, reviewCategory, forums] = await Promise.all([
+    const [guildRoles, category, reviewCategory, forums, memberLog] = await Promise.all([
       guild.roles.fetch(), guild.channels.fetch(TICKET_CATEGORY_ID),
       guild.channels.fetch(TICKET_REVIEW_CATEGORY_ID), Promise.all(Object.values(forumIds).map(id => guild.channels.fetch(id))),
+      guild.channels.fetch(MEMBER_LOG_CHANNEL_ID),
     ]);
     const issues = [];
     if (staffRoles.some(id => !guildRoles.has(id) || id === guild.id)) {
       issues.push('Comprueba los IDs de los roles del staff.');
+    }
+    if (memberLog?.type !== ChannelType.GuildText || memberLog.guildId !== guild.id) {
+      issues.push('MEMBER_LOG_CHANNEL_ID debe ser un canal de texto de este servidor.');
+    } else {
+      const botMember = await guild.members.fetchMe();
+      const permissions = memberLog.permissionsFor(botMember);
+      if (!permissions?.has(PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages | PermissionFlagsBits.EmbedLinks)) {
+        issues.push('El bot necesita Ver canal, Enviar mensajes e Insertar enlaces en el canal de entradas y salidas.');
+      }
     }
     if (category?.type !== ChannelType.GuildCategory) {
       issues.push('TICKET_CATEGORY_ID debe ser el ID de la categoría Tickets · Sin asignar. Cópialo del encabezado de la categoría.');
@@ -184,6 +200,7 @@ client.once(Events.ClientReady, async () => {
     if (reviewCategory?.type !== ChannelType.GuildCategory || reviewCategory.id === category?.id) {
       issues.push('TICKET_REVIEW_CATEGORY_ID debe apuntar a una categoría distinta para Tickets · En revisión.');
     }
+    memberLogChannel = memberLog;
     for (const [index, ticketType] of Object.keys(forumIds).entries()) {
       const group = accessGroup(ticketType);
       const forum = forums[index];
@@ -641,6 +658,7 @@ async function handleInteraction(interaction) {
   if (!ready) {
     return interaction.reply(privateReply('El bot todavía está arrancando. Vuelve a intentarlo en unos segundos.'));
   }
+  if (await handleWhitelist(interaction)) return;
   if (interaction.isChatInputCommand()) {
     if (interaction.commandName === 'invitar-sancionador') {
       const ticket = byChannel.get(interaction.channelId);
@@ -832,6 +850,42 @@ async function handleInteraction(interaction) {
   }
   if (interaction.isModalSubmit() && interaction.customId === 'tickets:resolution') return closeTicket(interaction, ticket);
 }
+
+function memberLogEmbed(member, joined) {
+  const user = member.user;
+  const embed = {
+    color: joined ? 0x40cbb0 : 0xe75b61,
+    author: {
+      name: joined ? 'Nuevo miembro' : 'Miembro que salió',
+      icon_url: user.displayAvatarURL({ size: 128 }),
+    },
+    description: (joined ? '👋 ' : '🚪 ') + '**' + user.username.replace(/([_*~`|])/g, '\\$1') + '** '
+      + (joined ? 'se ha unido al servidor.' : 'ha salido del servidor.'),
+    thumbnail: { url: user.displayAvatarURL({ size: 256 }) },
+    fields: [
+      { name: 'Cuenta', value: '<t:' + Math.floor(user.createdTimestamp / 1000) + ':R>', inline: true },
+      { name: 'Miembros ahora', value: String(member.guild.memberCount), inline: true },
+    ],
+    footer: { text: 'ID: ' + user.id },
+    timestamp: new Date().toISOString(),
+  };
+  if (joined) embed.fields.push({
+    name: 'Se unió',
+    value: '<t:' + Math.floor(member.joinedTimestamp / 1000) + ':F>',
+    inline: true,
+  });
+  return embed;
+}
+
+client.on(Events.GuildMemberAdd, member => {
+  if (member.user.bot) return;
+  memberLogChannel?.send({ embeds: [memberLogEmbed(member, true)] }).catch(console.error);
+});
+
+client.on(Events.GuildMemberRemove, member => {
+  if (member.user.bot) return;
+  memberLogChannel?.send({ embeds: [memberLogEmbed(member, false)] }).catch(console.error);
+});
 
 client.on(Events.InteractionCreate, interaction => {
   handleInteraction(interaction).catch(async error => {

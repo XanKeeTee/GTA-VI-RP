@@ -72,3 +72,7 @@ Configura seis foros privados y permite al bot publicar y gestionar hilos. Mant�
 Al arrancar, el bot vuelve a aplicar los permisos a los tickets abiertos de su base de datos. Los mensajes y publicaciones que ya existan en el foro anterior conservan los permisos de ese foro. Si hay expedientes sensibles antiguos, mantén ese foro privado para Administración y usa un foro general nuevo.
 
 Dentro de una apelación vinculada, /invitar-sancionador permite que Moderación dé acceso al miembro de Soporte que registró la sanción. El invitado participa en el chat y los comandos de gestión se rigen por el rango. /enviar-a-revision sigue disponible en cualquier categoría para el staff que la gestiona y copia la conversación al foro de revisión.
+
+## Entradas y salidas
+
+El bot publica entradas y salidas de miembros humanos en MEMBER_LOG_CHANNEL_ID. Activa Server Members Intent en el portal de Discord y concede al bot Ver canal, Enviar mensajes e Insertar enlaces en el canal de registro.
