@@ -140,8 +140,10 @@ client.once(Events.ClientReady, async () => {
     for (const command of commands) await guild.commands.create(command.toJSON());
     const obsolete = (await guild.commands.fetch()).find(command => command.name === 'pedir-informacion');
     if (obsolete) await obsolete.delete();
+    ready = true;
+    console.log('Bot de tickets listo.');
     const openTickets = db.prepare('SELECT * FROM tickets WHERE closed = 0');
-    for (const ticket of openTickets.iterate()) {
+    for (const ticket of openTickets.all()) {
       try {
         const channel = await guild.channels.fetch(ticket.channel);
         if (channel?.type === ChannelType.GuildText) await moveOpenTicket(channel, byId.get(ticket.id));
@@ -149,8 +151,6 @@ client.once(Events.ClientReady, async () => {
         console.error('No se pudo recolocar el ticket #' + ticket.id, error);
       }
     }
-    ready = true;
-    console.log('Bot de tickets listo.');
   } catch (error) {
     console.error(error);
     client.destroy();
@@ -564,7 +564,12 @@ async function sendToFeedbackForum(interaction) {
 }
 
 async function handleInteraction(interaction) {
-  if (!ready || interaction.guildId !== GUILD_ID) return;
+  if (interaction.guildId !== GUILD_ID) {
+    return interaction.reply(privateReply('Este bot está configurado para otro servidor. Revisa GUILD_ID.'));
+  }
+  if (!ready) {
+    return interaction.reply(privateReply('El bot todavía está arrancando. Vuelve a intentarlo en unos segundos.'));
+  }
   if (interaction.isChatInputCommand()) {
     if (interaction.commandName === 'enviar-a-revision') return sendToFeedbackForum(interaction);
     if (interaction.commandName === 'ver-sancion') {
