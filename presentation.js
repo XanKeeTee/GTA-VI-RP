@@ -2,6 +2,7 @@ export const options = {
   soporte: ['🛠️', 'Algo no funciona'],
   dudas: ['💬', 'Pregunta al equipo'],
   reporte: ['🚩', 'Cuéntanos qué ha ocurrido'],
+  ck: ['📋', 'Solicita la revisión de un CK'],
   donacion: ['💜', 'Consulta sobre una aportación'],
   apelacion: ['⚖️', 'Solicita una revisión'],
 };

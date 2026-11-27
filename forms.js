@@ -28,6 +28,13 @@ export const forms = {
     short('date', 'Fecha aproximada de la aportación', 80, true),
     short('reference', 'Referencia del recibo, si la tienes', 100, true),
   ],
+  ck: [
+    short('subject', '¿Qué personaje está sujeto al CK?'),
+    short('kind', '¿Es un CK propio o de otro personaje?'),
+    short('characters', 'Otros personajes o usuarios implicados', 140, true),
+    long('context', 'Motivo y contexto de la solicitud', 750),
+    proof,
+  ],
   apelacion: [
     short('subject', '¿Qué sanción quieres apelar?'),
     short('character', 'Nombre del personaje o cuenta sancionada'),

@@ -4,12 +4,12 @@ import { mkdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events,
-  GatewayIntentBits, MessageFlags, ModalBuilder, Partials, PermissionFlagsBits,
+  GatewayIntentBits, MessageFlags, ModalBuilder, OverwriteType, Partials, PermissionFlagsBits,
   SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 
-const { DISCORD_TOKEN, GUILD_ID, STAFF_ROLE_ID, TICKET_CATEGORY_ID, TICKET_REVIEW_CATEGORY_ID, TICKET_FORUM_ID, TICKET_FEEDBACK_FORUM_ID } = process.env;
-if (!DISCORD_TOKEN || ![GUILD_ID, STAFF_ROLE_ID, TICKET_CATEGORY_ID, TICKET_REVIEW_CATEGORY_ID, TICKET_FORUM_ID].every(id => /^\d{17,20}$/.test(id))) {
+const { DISCORD_TOKEN, GUILD_ID, STAFF_ROLE_ID, TICKET_CATEGORY_ID, TICKET_REVIEW_CATEGORY_ID, TICKET_FEEDBACK_FORUM_ID } = process.env;
+if (!DISCORD_TOKEN || ![GUILD_ID, STAFF_ROLE_ID, TICKET_CATEGORY_ID, TICKET_REVIEW_CATEGORY_ID].every(id => /^\d{17,20}$/.test(id))) {
   throw new Error('Completa .env siguiendo .env.example.');
 }
 
@@ -18,11 +18,51 @@ const categories = {
   dudas: 'Dudas',
   reporte: 'Reporte',
   donacion: 'Donaciones',
+  ck: 'Solicitud de CK',
   apelacion: 'Apelación',
 };
 
+const roles = {
+  base: process.env.STAFF_ROLE_ID,
+  moderator: process.env.STAFF_MODERATOR_ROLE_ID,
+  admin: process.env.STAFF_ADMIN_ROLE_ID,
+  lead: process.env.STAFF_LEAD_ROLE_ID,
+  founder: process.env.STAFF_FOUNDER_ROLE_ID,
+  support: process.env.STAFF_SUPPORT_ROLE_ID,
+  trainee: process.env.STAFF_TRAINEE_ROLE_ID,
+};
+const adminRoles = [roles.admin, roles.lead, roles.founder].filter(Boolean);
+const moderatorRoles = [roles.moderator, ...adminRoles];
+const staffRoles = [...new Set(Object.values(roles).filter(Boolean))];
+const archiveVariables = {
+  soporte: 'TICKET_SUPPORT_FORUM_ID',
+  dudas: 'TICKET_QUESTIONS_FORUM_ID',
+  reporte: 'TICKET_REPORT_FORUM_ID',
+  apelacion: 'TICKET_APPEAL_FORUM_ID',
+  ck: 'TICKET_CK_FORUM_ID',
+  donacion: 'TICKET_DONATION_FORUM_ID',
+};
+const forumIds = Object.fromEntries(Object.entries(archiveVariables).map(([category, key]) => [category, process.env[key]]));
+const missingForums = Object.entries(archiveVariables).filter(([, key]) => !/^\d{17,20}$/.test(process.env[key]));
+if (missingForums.length) throw new Error('Faltan IDs válidos para: ' + missingForums.map(([, key]) => key).join(', '));
+if (new Set(Object.values(forumIds)).size !== Object.keys(archiveVariables).length ||
+    Object.values(forumIds).includes(TICKET_FEEDBACK_FORUM_ID)) {
+  throw new Error('Cada tipo de ticket necesita un foro de archivo distinto del foro de revisión.');
+}
+if (![roles.moderator, roles.admin, ...staffRoles].every(id => /^\d{17,20}$/.test(id))
+    || [roles.base, roles.support, roles.trainee].some(id => moderatorRoles.includes(id))
+    || adminRoles.includes(roles.moderator)) {
+  throw new Error('Configura IDs válidos para los rangos de staff, Moderador y Administrador.');
+}
+const accessGroup = category => category === 'apelacion' ? 'apelacion'
+  : ['ck', 'donacion'].includes(category) ? 'restricted' : 'general';
+const groupRoles = { general: staffRoles, apelacion: moderatorRoles, restricted: adminRoles };
+const readCategories = interaction => JSON.stringify(Object.keys(categories).filter(category => canManage(interaction, category)));
+
 mkdirSync('data', { recursive: true });
-const db = new DatabaseSync('data/tickets.sqlite');
+const databaseName = process.env.TICKET_DB_NAME || 'tickets.sqlite';
+if (!/^[a-zA-Z0-9_-]+\.sqlite$/.test(databaseName)) throw new Error('TICKET_DB_NAME debe ser un nombre terminado en .sqlite.');
+const db = new DatabaseSync('data/' + databaseName);
 db.exec(`
   PRAGMA journal_mode = WAL;
   CREATE TABLE IF NOT EXISTS tickets (
@@ -49,13 +89,16 @@ db.exec(`
   );
 `);
 const sanctionById = db.prepare('SELECT * FROM sanctions WHERE id = ?');
+db.exec('CREATE TABLE IF NOT EXISTS appeal_guests (ticket INTEGER PRIMARY KEY, member TEXT NOT NULL)');
+const appealGuest = db.prepare('SELECT member FROM appeal_guests WHERE ticket = ?');
+const saveGuest = db.prepare('INSERT OR REPLACE INTO appeal_guests VALUES (?, ?)');
 const findSanction = db.prepare('SELECT * FROM sanctions WHERE id = ? AND player = ?');
 const addSanction = db.prepare('INSERT INTO sanctions(player,kind,reason,moderator,time) VALUES (?,?,?,?,?)');
 const addAppealLink = db.prepare('INSERT INTO appeal_links(ticket,sanction) VALUES (?,?)');
 const appealLink = db.prepare('SELECT sanction FROM appeal_links WHERE ticket = ?');
 const playerSanctions = db.prepare('SELECT * FROM sanctions WHERE player = ? ORDER BY id DESC LIMIT 5 OFFSET ?');
-const playerTickets = db.prepare('SELECT * FROM tickets WHERE owner = ? ORDER BY id DESC LIMIT 5 OFFSET ?');
-const playerCounts = db.prepare('SELECT (SELECT count(*) FROM tickets WHERE owner = ?) AS tickets, (SELECT count(*) FROM sanctions WHERE player = ?) AS sanctions');
+const playerTickets = db.prepare('SELECT * FROM tickets WHERE owner = ? AND category IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT 5 OFFSET ?');
+const playerCounts = db.prepare('SELECT (SELECT count(*) FROM tickets WHERE owner = ? AND category IN (SELECT value FROM json_each(?))) AS tickets, (SELECT count(*) FROM sanctions WHERE player = ?) AS sanctions');
 
 const byChannel = db.prepare('SELECT * FROM tickets WHERE channel = ?');
 const byId = db.prepare('SELECT * FROM tickets WHERE id = ?');
@@ -84,6 +127,8 @@ const client = new Client({
 });
 const selectPlayer = option => option.setName('usuario').setDescription('Cuenta de Discord del jugador').setRequired(true);
 const commands = [
+  new SlashCommandBuilder().setName('invitar-sancionador').setDescription('Invita a la apelación al miembro de soporte que registró la sanción'),
+
   new SlashCommandBuilder().setName('enviar-a-revision').setDescription('Envía este ticket al foro de fallos y sugerencias')
     .addStringOption(option => option.setName('tipo').setDescription('Etiqueta de la publicación').setRequired(true)
       .addChoices({ name: 'Fallo', value: 'Fallo' }, { name: 'Sugerencia', value: 'Sugerencia' }))
@@ -103,8 +148,11 @@ const commands = [
     .addIntegerOption(option => option.setName('pagina').setDescription('Página del historial').setMinValue(1).setMaxValue(1000000)),
 
   new SlashCommandBuilder().setName('bandeja').setDescription('Consulta los tickets abiertos del staff'),
-  new SlashCommandBuilder().setName('panel-tickets').setDescription('Publica el panel de soporte')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName('panel-tickets').setDescription('Publica un panel de tickets')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addStringOption(option => option.setName('tipo').setDescription('Elige qué formulario abre este panel')
+      .addChoices({ name: 'Soporte', value: 'soporte' }, { name: 'Apelar sanción', value: 'apelacion' },
+        { name: 'Solicitud de CK', value: 'ck' }, { name: 'General', value: 'general' })),
   new SlashCommandBuilder().setName('historial-ticket').setDescription('Exporta el historial de un ticket')
     .addIntegerOption(option => option.setName('numero').setDescription('Número del ticket').setMinValue(1).setRequired(true)),
 ];
@@ -112,18 +160,18 @@ const commands = [
 commands.push(new SlashCommandBuilder().setName('ficha-ticket')
   .setDescription('Publica o actualiza la ficha del ticket de este canal'));
 
-let archiveForum;
+const archiveForums = {};
 let ready = false;
 client.once(Events.ClientReady, async () => {
   try {
     const guild = await client.guilds.fetch(GUILD_ID);
-    const [staffRole, category, reviewCategory, forum] = await Promise.all([
-      guild.roles.fetch(STAFF_ROLE_ID), guild.channels.fetch(TICKET_CATEGORY_ID),
-      guild.channels.fetch(TICKET_REVIEW_CATEGORY_ID), guild.channels.fetch(TICKET_FORUM_ID),
+    const [guildRoles, category, reviewCategory, forums] = await Promise.all([
+      guild.roles.fetch(), guild.channels.fetch(TICKET_CATEGORY_ID),
+      guild.channels.fetch(TICKET_REVIEW_CATEGORY_ID), Promise.all(Object.values(forumIds).map(id => guild.channels.fetch(id))),
     ]);
     const issues = [];
-    if (!staffRole || staffRole.id === guild.id) {
-      issues.push('STAFF_ROLE_ID debe apuntar a un rol de staff distinto de @everyone.');
+    if (staffRoles.some(id => !guildRoles.has(id) || id === guild.id)) {
+      issues.push('Comprueba los IDs de los roles del staff.');
     }
     if (category?.type !== ChannelType.GuildCategory) {
       issues.push('TICKET_CATEGORY_ID debe ser el ID de la categoría Tickets · Sin asignar. Cópialo del encabezado de la categoría.');
@@ -131,26 +179,34 @@ client.once(Events.ClientReady, async () => {
     if (reviewCategory?.type !== ChannelType.GuildCategory || reviewCategory.id === category?.id) {
       issues.push('TICKET_REVIEW_CATEGORY_ID debe apuntar a una categoría distinta para Tickets · En revisión.');
     }
-    if (forum?.type !== ChannelType.GuildForum ||
-        forum.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)) {
-      issues.push('TICKET_FORUM_ID debe apuntar a un foro privado para el staff.');
+    for (const [index, ticketType] of Object.keys(forumIds).entries()) {
+      const group = accessGroup(ticketType);
+      const forum = forums[index];
+      if (forum?.type !== ChannelType.GuildForum || guildRoles.some(role =>
+        !groupRoles[group].includes(role.id) && !role.permissions.has(PermissionFlagsBits.Administrator)
+        && forum.permissionsFor(role)?.has(PermissionFlagsBits.ViewChannel))
+        || forum.permissionOverwrites.cache.some(overwrite => overwrite.type === OverwriteType.Member
+          && overwrite.id !== client.user.id && overwrite.allow.has(PermissionFlagsBits.ViewChannel))) {
+        issues.push('Revisa el tipo y los permisos del foro para ' + archiveVariables[ticketType] + '.');
+      }
+      archiveForums[ticketType] = forum;
     }
     if (issues.length) throw new Error(issues.join('\n'));
-    archiveForum = forum;
     for (const command of commands) await guild.commands.create(command.toJSON());
     const obsolete = (await guild.commands.fetch()).find(command => command.name === 'pedir-informacion');
     if (obsolete) await obsolete.delete();
-    ready = true;
-    console.log('Bot de tickets listo.');
     const openTickets = db.prepare('SELECT * FROM tickets WHERE closed = 0');
     for (const ticket of openTickets.all()) {
-      try {
-        const channel = await guild.channels.fetch(ticket.channel);
-        if (channel?.type === ChannelType.GuildText) await moveOpenTicket(channel, byId.get(ticket.id));
-      } catch (error) {
-        console.error('No se pudo recolocar el ticket #' + ticket.id, error);
-      }
+      const channel = await guild.channels.fetch(ticket.channel).catch(error => {
+        if (error.code !== 10003) throw error;
+        return null;
+      });
+      if (channel?.type !== ChannelType.GuildText) continue;
+      await channel.permissionOverwrites.set(ticketPermissions(ticket));
+      await moveOpenTicket(channel, ticket);
     }
+    ready = true;
+    console.log('Bot de tickets listo.');
   } catch (error) {
     console.error(error);
     client.destroy();
@@ -160,8 +216,23 @@ client.once(Events.ClientReady, async () => {
 
 const opening = new Set();
 const closing = new Set();
-const isStaff = interaction => interaction.member.roles.cache.has(STAFF_ROLE_ID)
-  || interaction.memberPermissions.has(PermissionFlagsBits.Administrator);
+const hasRole = (interaction, allowed) => interaction.memberPermissions.has(PermissionFlagsBits.Administrator)
+  || allowed.some(id => interaction.member.roles.cache.has(id));
+const isStaff = interaction => hasRole(interaction, staffRoles);
+const canManage = (interaction, category) => hasRole(interaction, groupRoles[accessGroup(category)]);
+const ticketAccess = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
+  PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles];
+const deniedThreads = [PermissionFlagsBits.CreatePublicThreads, PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads];
+
+function ticketPermissions(ticket) {
+  const guest = ticket.id && appealGuest.get(ticket.id)?.member;
+  const participants = [...new Set([ticket.owner, guest, ...groupRoles[accessGroup(ticket.category)]].filter(Boolean))];
+  return [
+    { id: GUILD_ID, deny: [PermissionFlagsBits.ViewChannel] },
+    ...participants.map(id => ({ id, allow: ticketAccess, deny: deniedThreads })),
+    { id: client.user.id, allow: ticketAccess },
+  ];
+}
 const privateReply = content => ({ content, flags: MessageFlags.Ephemeral });
 const row = component => new ActionRowBuilder().addComponents(component);
 const input = (id, label, max, style = TextInputStyle.Short) =>
@@ -314,19 +385,11 @@ async function openTicket(interaction, category) {
         if (!sanction) return interaction.editReply('No encontramos una sanción con ese número para tu cuenta. Comprueba el número o deja el campo vacío.');
       }
     }
-    const access = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages,
-      PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles];
-    const threadPermissions = [PermissionFlagsBits.CreatePublicThreads, PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads];
     const channel = await interaction.guild.channels.create({
       name: 'ticket-' + category,
       type: ChannelType.GuildText,
       parent: TICKET_CATEGORY_ID,
-      permissionOverwrites: [
-        { id: GUILD_ID, deny: [PermissionFlagsBits.ViewChannel] },
-        { id: owner, allow: access, deny: threadPermissions },
-        { id: STAFF_ROLE_ID, allow: access, deny: threadPermissions },
-        { id: client.user.id, allow: access },
-      ],
+      permissionOverwrites: ticketPermissions({ owner, category }),
     });
     let id;
     try {
@@ -405,12 +468,15 @@ async function archiveTicket(ticket, channel, closer, reason, channelName, close
     }],
     components: [row(button('tickets:download:' + ticket.id, 'Descargar HTML', ButtonStyle.Primary))],
   };
+  const archiveForum = archiveForums[ticket.category];
   const tag = archiveForum.availableTags.find(item => item.name === categories[ticket.category]);
-  if (!tag) throw new Error('Falta la etiqueta del foro: ' + categories[ticket.category]);
+  if (!tag && archiveForum.flags?.has('RequireTag')) {
+    throw new Error('El foro exige una etiqueta. Crea la etiqueta ' + categories[ticket.category] + ' o desactiva ese requisito.');
+  }
   const username = storedName.get(ticket.id)?.username || ticket.owner;
   const thread = await archiveForum.threads.create({
     name: '🔴 ' + title + ' · ' + username,
-    appliedTags: [tag.id],
+    appliedTags: tag ? [tag.id] : [],
     message: starter,
   });
   try {
@@ -476,13 +542,13 @@ async function closeTicket(interaction, ticket) {
 const inboxFilters = { todos: 'Todos', mios: 'Mis tickets', libres: 'Sin asignar' };
 const inboxPageSize = 6;
 const inboxWhere = `
-  WHERE closed = 0 AND (?!='mios' OR assigned = ?) AND (?!='libres' OR assigned IS NULL)
+  WHERE closed = 0 AND category IN (SELECT value FROM json_each(?)) AND (?!='mios' OR assigned = ?) AND (?!='libres' OR assigned IS NULL)
 `;
 const countInbox = db.prepare('SELECT count(*) AS total FROM tickets ' + inboxWhere);
 const readInbox = db.prepare('SELECT * FROM tickets ' + inboxWhere + ' ORDER BY id LIMIT ? OFFSET ?');
 
-function inboxView(owner, filter, requestedPage) {
-  const args = [filter, owner, filter];
+function inboxView(interaction, filter, requestedPage) {
+  const args = [readCategories(interaction), filter, interaction.user.id, filter];
   const { total } = countInbox.get(...args);
   const last = Math.max(0, Math.ceil(total / inboxPageSize) - 1);
   const page = Math.max(0, Math.min(requestedPage, last));
@@ -520,11 +586,11 @@ function inboxView(owner, filter, requestedPage) {
 async function sendToFeedbackForum(interaction) {
   if (!isStaff(interaction)) return interaction.reply(privateReply('Esta acción es solo para el staff.'));
   const ticket = byChannel.get(interaction.channelId);
-  if (!ticket || ticket.closed) return interaction.reply(privateReply('Usa este comando dentro de un ticket abierto.'));
+  if (!ticket || ticket.closed || !canManage(interaction, ticket.category)) return interaction.reply(privateReply('Usa este comando dentro de un ticket abierto que puedas gestionar.'));
   if (!TICKET_FEEDBACK_FORUM_ID) return interaction.reply(privateReply('Configura TICKET_FEEDBACK_FORUM_ID en el bot.'));
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const forum = await interaction.guild.channels.fetch(TICKET_FEEDBACK_FORUM_ID);
-  if (forum?.type !== ChannelType.GuildForum || forum.id === TICKET_FORUM_ID ||
+  if (forum?.type !== ChannelType.GuildForum || Object.values(forumIds).includes(forum.id) ||
       forum.permissionsFor(interaction.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)) {
     return interaction.editReply('Configura un foro privado de revisión distinto del foro de archivo.');
   }
@@ -571,11 +637,36 @@ async function handleInteraction(interaction) {
     return interaction.reply(privateReply('El bot todavía está arrancando. Vuelve a intentarlo en unos segundos.'));
   }
   if (interaction.isChatInputCommand()) {
+    if (interaction.commandName === 'invitar-sancionador') {
+      const ticket = byChannel.get(interaction.channelId);
+      if (ticket?.category !== 'apelacion' || ticket.closed || closing.has(ticket.id) || !canManage(interaction, 'apelacion')) {
+        return interaction.reply(privateReply('Este comando requiere una apelación abierta y permisos de Moderador.'));
+      }
+      const linked = appealLink.get(ticket.id);
+      const sanction = linked && sanctionById.get(linked.sanction);
+      if (!sanction) return interaction.reply(privateReply('La apelación debe estar vinculada a una sanción.'));
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const member = await interaction.guild.members.fetch(sanction.moderator).catch(() => null);
+      if (!member || ![roles.base, roles.support, roles.trainee].some(id => id && member.roles.cache.has(id))) {
+        return interaction.editReply('Quien registró la sanción debe tener un rol de Soporte del servidor.');
+      }
+      if (member.permissions.has(PermissionFlagsBits.Administrator) || moderatorRoles.some(id => member.roles.cache.has(id))) {
+        return interaction.editReply('Quien registró la sanción ya puede acceder por su rango.');
+      }
+      if (byId.get(ticket.id).closed || closing.has(ticket.id)) return interaction.editReply('El ticket se está cerrando.');
+      await interaction.channel.permissionOverwrites.edit(member, {
+        ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true,
+        CreatePublicThreads: false, CreatePrivateThreads: false, SendMessagesInThreads: false,
+      });
+      saveGuest.run(ticket.id, member.id);
+      record(ticket.id, 'sancionador invitado', interaction.user.id, { member: member.id });
+      return interaction.editReply('Se ha dado acceso a <@' + member.id + '> a esta apelación.');
+    }
     if (interaction.commandName === 'enviar-a-revision') return sendToFeedbackForum(interaction);
     if (interaction.commandName === 'ver-sancion') {
       if (!isStaff(interaction)) return interaction.reply(privateReply('Esta acción es solo para el staff.'));
       const sanction = sanctionById.get(interaction.options.getInteger('numero', true));
-      if (!sanction) return interaction.reply(privateReply('No existe esa sanción.'));
+      if (!sanction || (!canManage(interaction, 'apelacion') && sanction.moderator !== interaction.user.id)) return interaction.reply(privateReply('Sanción no disponible.'));
       return interaction.reply({ flags: MessageFlags.Ephemeral, embeds: [{
         title: 'Sanción #' + sanction.id + ' · ' + sanction.kind,
         description: sanction.reason,
@@ -597,12 +688,13 @@ async function handleInteraction(interaction) {
       }
       const page = interaction.options.getInteger('pagina') ?? 1;
       const offset = (page - 1) * 5;
-      const counts = playerCounts.get(player.id, player.id);
-      const sanctions = playerSanctions.all(player.id, offset).map(sanction => ({
+      const counts = playerCounts.get(player.id, readCategories(interaction), player.id);
+      const showSanctions = canManage(interaction, 'apelacion');
+      const sanctions = (showSanctions ? playerSanctions.all(player.id, offset) : []).map(sanction => ({
         name: 'Sanción #' + sanction.id + ' · ' + sanction.kind,
         value: sanction.reason + '\nRegistrada por <@' + sanction.moderator + '> · <t:' + Math.floor(Date.parse(sanction.time) / 1000) + ':d>',
       }));
-      const tickets = playerTickets.all(player.id, offset).map(ticket => {
+      const tickets = playerTickets.all(player.id, readCategories(interaction), offset).map(ticket => {
         const linked = appealLink.get(ticket.id);
         const closure = closingEvent.get(ticket.id);
         const archive = closure && JSON.parse(closure.details).archiveThread;
@@ -615,16 +707,29 @@ async function handleInteraction(interaction) {
       return interaction.reply({
         flags: MessageFlags.Ephemeral,
         embeds: [{ title: 'Historial de ' + player.username, color: 0x40cbb0,
-          description: counts.sanctions + ' sanciones · ' + counts.tickets + ' tickets · Página ' + page,
+          description: (showSanctions ? counts.sanctions + ' sanciones · ' : '') + counts.tickets + ' tickets · Página ' + page,
           fields: [...sanctions, ...tickets] }],
       });
     }
     if (interaction.commandName === 'bandeja') {
       if (!isStaff(interaction)) return interaction.reply(privateReply('La bandeja es privada para el staff.'));
-      return interaction.reply({ ...inboxView(interaction.user.id, 'todos', 0), flags: MessageFlags.Ephemeral });
+      return interaction.reply({ ...inboxView(interaction, 'todos', 0), flags: MessageFlags.Ephemeral });
     }
     if (interaction.commandName === 'panel-tickets') {
       if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)) return interaction.reply(privateReply('Permiso insuficiente.'));
+      const type = interaction.options.getString('tipo');
+      if (type && type !== 'general') {
+        const panels = {
+          soporte: ['Ticket de soporte', 'Cuéntanos qué problema tienes y el equipo te atenderá en privado.', 'Abrir ticket de soporte'],
+          apelacion: ['Apelar una sanción', 'Indica qué sanción quieres apelar y explica por qué pides que se revise.', 'Apelar sanción'],
+          ck: ['Solicitudes de CK', 'Indica el tipo de CK, los personajes implicados y el contexto de la solicitud.', 'Solicitar CK'],
+        };
+        const [title, description, label] = panels[type];
+        return interaction.reply({
+          embeds: [{ color: 0x40cbb0, title, description, footer: { text: 'Se abrirá un ticket privado con el equipo.' } }],
+          components: [row(button('tickets:form:' + type, label, ButtonStyle.Primary).setEmoji(options[type][0]))],
+        });
+      }
       return interaction.reply({
         embeds: [{ color: 0x40cbb0, author: { name: interaction.guild.name },
           title: 'Centro de ayuda', description: 'Elige el motivo de tu consulta. Se abrirá un canal privado contigo y el equipo.',
@@ -637,7 +742,7 @@ async function handleInteraction(interaction) {
     if (interaction.commandName === 'ficha-ticket') {
       if (!isStaff(interaction)) return interaction.reply(privateReply('Solo el staff puede publicar la ficha.'));
       const ticket = byChannel.get(interaction.channelId);
-      if (!ticket) return interaction.reply(privateReply('Usa este comando dentro de un ticket.'));
+      if (!ticket || !canManage(interaction, ticket.category)) return interaction.reply(privateReply('Ticket no disponible.'));
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await moveOpenTicket(interaction.channel, ticket);
       await refreshCard(interaction.channel, ticket.id);
@@ -646,7 +751,7 @@ async function handleInteraction(interaction) {
     if (interaction.commandName === 'historial-ticket') {
       if (!isStaff(interaction)) return interaction.reply(privateReply('Solo el staff puede exportar el historial.'));
       const ticket = byId.get(interaction.options.getInteger('numero', true));
-      if (!ticket) return interaction.reply(privateReply('No existe ese ticket.'));
+      if (!ticket || !canManage(interaction, ticket.category)) return interaction.reply(privateReply('Ticket no disponible.'));
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const events = journal.all(ticket.id).map(event => ({ ...event, details: JSON.parse(event.details) }));
       const attachment = Buffer.from(JSON.stringify({ ticket, events }, null, 2));
@@ -654,11 +759,13 @@ async function handleInteraction(interaction) {
       return interaction.editReply({ files: [{ attachment, name: 'ticket-' + ticket.id + '.json' }] });
     }
   }
-  if (interaction.isStringSelectMenu() && interaction.customId === 'tickets:category') {
-    const category = interaction.values[0];
-    if (!Object.hasOwn(categories, category)) return;
-    return interaction.showModal(new ModalBuilder().setCustomId('tickets:open:' + category).setTitle(categories[category])
-      .addComponents(...formRows(category)));
+  const selectedCategory = interaction.isStringSelectMenu() && interaction.customId === 'tickets:category'
+    ? interaction.values[0]
+    : interaction.isButton() && interaction.customId.startsWith('tickets:form:')
+      ? interaction.customId.split(':')[2] : null;
+  if (selectedCategory && Object.hasOwn(categories, selectedCategory)) {
+    return interaction.showModal(new ModalBuilder().setCustomId('tickets:open:' + selectedCategory)
+      .setTitle(categories[selectedCategory]).addComponents(...formRows(selectedCategory)));
   }
   if (interaction.isModalSubmit() && interaction.customId.startsWith('tickets:open:')) {
     const category = interaction.customId.split(':')[2];
@@ -670,14 +777,14 @@ async function handleInteraction(interaction) {
     if (!isStaff(interaction)) return interaction.reply(privateReply('La bandeja es privada para el staff.'));
     const [, , filter, page] = id.split(':');
     if (!Object.hasOwn(inboxFilters, filter) || !Number.isSafeInteger(Number(page))) return;
-    return interaction.update(inboxView(interaction.user.id, filter, Number(page)));
+    return interaction.update(inboxView(interaction, filter, Number(page)));
   }
   if (interaction.isButton() && id.startsWith('tickets:download:')) {
     const ticket = byId.get(Number(id.split(':')[2]));
     const events = ticket ? journal.all(ticket.id) : [];
     const closure = events.findLast(event => event.action === 'cerrado');
     const details = closure ? JSON.parse(closure.details) : {};
-    if (!isStaff(interaction) || interaction.channelId !== details.archiveThread) {
+    if (!ticket || !canManage(interaction, ticket.category) || interaction.channelId !== details.archiveThread) {
       return interaction.reply(privateReply('Solo el staff puede descargar este historial desde el archivo.'));
     }
     if (!ticket?.closed) return interaction.reply(privateReply('El historial aún no está disponible.'));
@@ -693,7 +800,7 @@ async function handleInteraction(interaction) {
   if (interaction.isButton() && (id.startsWith('tickets:timeline:') || id.startsWith('tickets:page:'))) {
     if (!isStaff(interaction)) return interaction.reply(privateReply('La cronología es privada para el staff.'));
     const ticket = byChannel.get(interaction.channelId);
-    if (!ticket) return interaction.reply(privateReply('El expediente no existe.'));
+    if (!ticket || !canManage(interaction, ticket.category)) return interaction.reply(privateReply('El expediente no está disponible.'));
     const payload = timeline(ticket, Number(id.split(':')[2]));
     if (id.startsWith('tickets:page:')) return interaction.update(payload);
     return interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
@@ -704,7 +811,7 @@ async function handleInteraction(interaction) {
   if (!['tickets:claim', 'tickets:close', 'tickets:resolution'].includes(id)) return;
   const ticket = byChannel.get(interaction.channelId);
   if (!ticket || ticket.closed) return interaction.reply(privateReply('Este ticket está cerrado o no existe.'));
-  if (!isStaff(interaction)) return interaction.reply(privateReply('Esta acción es solo para el staff.'));
+  if (!canManage(interaction, ticket.category)) return interaction.reply(privateReply('No tienes permiso para gestionar este ticket.'));
   if (closing.has(ticket.id)) return interaction.reply(privateReply('El ticket se está cerrando.'));
   if (interaction.isButton() && interaction.customId === 'tickets:claim') {
     if (ticket.assigned) return interaction.reply(privateReply('Ya está asignado a <@' + ticket.assigned + '>.'));

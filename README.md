@@ -36,7 +36,7 @@ Para probarlo, abre un reporte como jugador y asígnalo como staff. Comprueba qu
 
 ## Foro de archivo
 
-Crea un foro privado para el staff y el bot, selecciona Galería y añade las etiquetas exactas Soporte técnico, Dudas, Reporte, Donaciones y Apelación. Copia su ID a TICKET_FORUM_ID en .env y reinicia. El bot necesita ver el foro, crear publicaciones, enviar mensajes en hilos, adjuntar archivos y gestionar hilos.
+Crea los seis foros privados indicados en Permisos por rango, copia sus IDs a .env y reinicia. Puedes seleccionar Galería. Las etiquetas de archivo son opcionales si el foro permite publicar sin etiqueta. El bot necesita ver el foro, crear publicaciones, enviar mensajes en hilos, adjuntar archivos y gestionar hilos.
 
 Prueba el cierre con un ticket de prueba. Verifica la etiqueta y los adjuntos en el foro, el mensaje directo y el borrado del canal original.
 
@@ -47,3 +47,28 @@ Usa TICKET_CATEGORY_ID para Tickets · Sin asignar. Crea otra categoría para Ti
 ## Revisión de fallos y sugerencias
 
 Crea un foro privado de revisión, separado del archivo, con las etiquetas Fallo y Sugerencia. Da acceso al equipo de revisión y permite que el bot cree publicaciones. Añade su ID a TICKET_FEEDBACK_FORUM_ID y reinicia. Dentro de un ticket abierto, el staff puede ejecutar /enviar-a-revision y elegir el tipo y redactar el resumen. La publicación incluye el formulario inicial y copia los mensajes visibles, con enlaces y archivos adjuntos, tal como estaban al ejecutar el comando.
+
+## Paneles por canal y cambio de servidor
+
+Ejecuta /panel-tickets con tipo Soporte en el canal de soporte, Apelar sanción en el canal de apelaciones y Solicitud de CK en el canal de CK. El modo General publica el menú de todas las categorías.
+
+Para cambiar de servidor, instala la misma app de Discord allí y configura GUILD_ID, STAFF_ROLE_ID, TICKET_CATEGORY_ID, TICKET_REVIEW_CATEGORY_ID y los seis IDs de archivo con los valores nuevos. Configura TICKET_FEEDBACK_FORUM_ID si usas el foro de revisión. Usa TICKET_DB_NAME=tickets-produccion.sqlite para separar los datos de producción de la base de pruebas y guarda ambas en el volumen persistente.
+
+## Permisos por rango
+
+Usa STAFF_ROLE_ID para el rol común del staff y configura STAFF_SUPPORT_ROLE_ID y STAFF_TRAINEE_ROLE_ID si esos rangos tienen roles separados. STAFF_MODERATOR_ROLE_ID y STAFF_ADMIN_ROLE_ID son obligatorios. Configura STAFF_LEAD_ROLE_ID y STAFF_FOUNDER_ROLE_ID con los roles de Encargado de Staff y Fundador si los usáis. Las cuentas con el permiso Administrador de Discord pueden acceder a todos los casos.
+
+Configura seis foros privados y permite al bot publicar y gestionar hilos. Mantén denegado Ver canal para @everyone y concede acceso por roles, sin permisos individuales salvo los del bot.
+
+| Variable | Foro | Acceso |
+|---|---|---|
+| TICKET_SUPPORT_FORUM_ID | archivo-soporte | Todo el staff |
+| TICKET_QUESTIONS_FORUM_ID | archivo-dudas | Todo el staff |
+| TICKET_REPORT_FORUM_ID | archivo-reportes | Todo el staff |
+| TICKET_APPEAL_FORUM_ID | archivo-apelaciones | Moderador en adelante |
+| TICKET_CK_FORUM_ID | archivo-ck | Administrador en adelante |
+| TICKET_DONATION_FORUM_ID | archivo-donaciones | Administrador en adelante |
+
+Al arrancar, el bot vuelve a aplicar los permisos a los tickets abiertos de su base de datos. Los mensajes y publicaciones que ya existan en el foro anterior conservan los permisos de ese foro. Si hay expedientes sensibles antiguos, mantén ese foro privado para Administración y usa un foro general nuevo.
+
+Dentro de una apelación vinculada, /invitar-sancionador permite que Moderación dé acceso al miembro de Soporte que registró la sanción. El invitado participa en el chat y los comandos de gestión se rigen por el rango. /enviar-a-revision sigue disponible en cualquier categoría para el staff que la gestiona y copia la conversación al foro de revisión.
