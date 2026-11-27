@@ -4,7 +4,7 @@ import { channelName, options, transcript } from './presentation.js';
 import { mkdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, Events,
+  ActionRowBuilder, AuditLogEvent, ButtonBuilder, ButtonStyle, ChannelType, Client, Events,
   GatewayIntentBits, MessageFlags, ModalBuilder, OverwriteType, Partials, PermissionFlagsBits,
   SlashCommandBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
@@ -131,7 +131,7 @@ function writeTicket(update, audit) {
 }
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildInvites, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
   partials: [Partials.Message],
   allowedMentions: { parse: [] },
 });
@@ -861,7 +861,51 @@ async function handleInteraction(interaction) {
   if (interaction.isModalSubmit() && interaction.customId === 'tickets:resolution') return closeTicket(interaction, ticket);
 }
 
-function memberLogEmbed(member, joined) {
+const inviteSnapshots = new Map();
+const joinLogQueue = new Map();
+
+async function readInviteSnapshot(guild) {
+  const [invites, vanity] = await Promise.all([
+    guild.invites.fetch(),
+    guild.fetchVanityData().catch(() => null),
+  ]);
+  return {
+    invites: new Map(invites.map(invite => [invite.code, {
+      uses: invite.uses ?? 0,
+      inviterId: invite.inviterId ?? invite.inviter?.id ?? null,
+    }])),
+    vanityUses: vanity?.uses ?? null,
+  };
+}
+
+async function refreshInviteSnapshot(guild) {
+  try {
+    inviteSnapshots.set(guild.id, await readInviteSnapshot(guild));
+  } catch (error) {
+    console.error('No se pudo actualizar la caché de invitaciones.', error);
+  }
+}
+
+function identifyInvite(previous, current) {
+  if (!previous || !current) return null;
+  const changed = [];
+  for (const [code, invite] of current.invites) {
+    const oldUses = previous.invites.get(code)?.uses ?? 0;
+    if (invite.uses > oldUses) {
+      changed.push({ code, inviterId: invite.inviterId, uses: invite.uses - oldUses });
+    }
+  }
+  if (changed.length === 1) {
+    return { kind: 'invitación', code: changed[0].code, inviterId: changed[0].inviterId };
+  }
+  if (changed.length > 1) return { kind: 'invitación no identificada', reason: 'Hubo varios usos de invitación a la vez.' };
+  if (current.vanityUses !== null && previous.vanityUses !== null && current.vanityUses > previous.vanityUses) {
+    return { kind: 'enlace personalizado del servidor', inviterId: null };
+  }
+  return { kind: 'no identificada', reason: 'El enlace pudo caducar, ser de un solo uso o coincidir con otra entrada.' };
+}
+
+function memberLogEmbed(member, joined, details = {}) {
   const user = member.user;
   const embed = {
     color: joined ? 0x40cbb0 : 0xe75b61,
@@ -879,22 +923,100 @@ function memberLogEmbed(member, joined) {
     footer: { text: 'ID: ' + user.id },
     timestamp: new Date().toISOString(),
   };
-  if (joined) embed.fields.push({
-    name: 'Se unió',
-    value: '<t:' + Math.floor(member.joinedTimestamp / 1000) + ':F>',
-    inline: true,
-  });
+  if (joined) {
+    embed.fields.push({
+      name: 'Se unió',
+      value: '<t:' + Math.floor(member.joinedTimestamp / 1000) + ':F>',
+      inline: true,
+    });
+    embed.fields.push({
+      name: 'Enlace usado',
+      value: details.kind === 'invitación' ? '[discord.gg/' + details.code + '](https://discord.gg/' + details.code + ')'
+        : details.kind,
+      inline: true,
+    });
+    embed.fields.push({
+      name: 'Invitado por',
+      value: details.inviterId ? '<@' + details.inviterId + '>' : 'No identificado',
+      inline: true,
+    });
+    if (details.reason) embed.fields.push({ name: 'Nota', value: details.reason });
+  } else {
+    embed.fields.push({ name: 'Forma de salida', value: details.kind || 'No determinada', inline: true });
+    if (details.actorId) embed.fields.push({ name: 'Acción realizada por', value: '<@' + details.actorId + '>', inline: true });
+    if (details.reason) embed.fields.push({ name: 'Motivo', value: details.reason });
+  }
   return embed;
 }
 
+async function logMemberJoin(member) {
+  const previous = inviteSnapshots.get(member.guild.id);
+  let current = null;
+  try {
+    current = await readInviteSnapshot(member.guild);
+    inviteSnapshots.set(member.guild.id, current);
+  } catch (error) {
+    console.error('No se pudieron consultar las invitaciones al registrar una entrada.', error);
+  }
+  const details = identifyInvite(previous, current);
+  await memberLogChannel.send({ embeds: [memberLogEmbed(member, true, details || {
+    kind: 'no identificada',
+    reason: 'No había una referencia previa de invitaciones.',
+  })] });
+}
+
+async function findDepartureAction(member, departedAt) {
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  for (const [type, label] of [
+    [AuditLogEvent.MemberBanAdd, 'Baneado'],
+    [AuditLogEvent.MemberKick, 'Expulsado'],
+  ]) {
+    try {
+      const logs = await member.guild.fetchAuditLogs({ type, limit: 6 });
+      const entry = logs.entries.find(item =>
+        item.targetId === member.id && Math.abs(departedAt - item.createdTimestamp) < 60_000);
+      if (entry) return {
+        kind: label,
+        actorId: entry.executorId,
+        reason: entry.reason || null,
+      };
+    } catch (error) {
+      console.error('No se pudo consultar la auditoría de salidas.', error);
+      return { kind: 'No determinada', reason: 'El bot necesita Ver registro de auditoría para identificar expulsiones y baneos.' };
+    }
+  }
+  return { kind: 'Salida del servidor' };
+}
+
+client.on(Events.InviteCreate, invite => {
+  if (invite.guild) refreshInviteSnapshot(invite.guild);
+});
+client.on(Events.InviteDelete, invite => {
+  if (invite.guild) refreshInviteSnapshot(invite.guild);
+});
+
+client.once(Events.ClientReady, async readyClient => {
+  for (const guild of readyClient.guilds.cache.values()) {
+    await refreshInviteSnapshot(guild);
+  }
+});
+
 client.on(Events.GuildMemberAdd, member => {
   if (member.user.bot) return;
-  memberLogChannel?.send({ embeds: [memberLogEmbed(member, true)] }).catch(console.error);
+  const previous = joinLogQueue.get(member.guild.id) ?? Promise.resolve();
+  const current = previous.catch(() => {}).then(() => logMemberJoin(member));
+  joinLogQueue.set(member.guild.id, current);
+  current.catch(console.error).finally(() => {
+    if (joinLogQueue.get(member.guild.id) === current) joinLogQueue.delete(member.guild.id);
+  });
 });
 
 client.on(Events.GuildMemberRemove, member => {
   if (member.user.bot) return;
-  memberLogChannel?.send({ embeds: [memberLogEmbed(member, false)] }).catch(console.error);
+  const departedAt = Date.now();
+  findDepartureAction(member, departedAt)
+    .then(details => memberLogChannel?.send({ embeds: [memberLogEmbed(member, false, details)] }))
+    .catch(console.error);
 });
 
 client.on(Events.InteractionCreate, interaction => {
