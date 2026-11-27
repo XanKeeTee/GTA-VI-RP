@@ -224,7 +224,7 @@ client.once(Events.ClientReady, async () => {
         return null;
       });
       if (channel?.type !== ChannelType.GuildText) continue;
-      await channel.permissionOverwrites.set(ticketPermissions(ticket));
+      await channel.permissionOverwrites.set(await ticketPermissions(guild, ticket));
       await moveOpenTicket(channel, ticket);
     }
     ready = true;
@@ -246,13 +246,23 @@ const ticketAccess = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendM
   PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles];
 const deniedThreads = [PermissionFlagsBits.CreatePublicThreads, PermissionFlagsBits.CreatePrivateThreads, PermissionFlagsBits.SendMessagesInThreads];
 
-function ticketPermissions(ticket) {
-  const guest = ticket.id && appealGuest.get(ticket.id)?.member;
-  const participants = [...new Set([ticket.owner, guest, ...groupRoles[accessGroup(ticket.category)]].filter(Boolean))];
+async function ticketPermissions(guild, ticket) {
+  const memberIds = [...new Set([
+    ticket.owner,
+    ticket.id && appealGuest.get(ticket.id)?.member,
+  ].filter(Boolean))];
+  const [members] = await Promise.all([
+    Promise.all(memberIds.map(id => guild.members.fetch(id).catch(() => null))),
+  ]);
+  const staff = groupRoles[accessGroup(ticket.category)]
+    .map(id => guild.roles.resolve(id))
+    .filter(Boolean);
+  const players = members.filter(Boolean);
   return [
-    { id: GUILD_ID, deny: [PermissionFlagsBits.ViewChannel] },
-    ...participants.map(id => ({ id, allow: ticketAccess, deny: deniedThreads })),
-    { id: client.user.id, allow: ticketAccess },
+    { id: guild.roles.everyone, deny: [PermissionFlagsBits.ViewChannel] },
+    ...staff.map(role => ({ id: role, allow: ticketAccess, deny: deniedThreads })),
+    ...players.map(member => ({ id: member, allow: ticketAccess, deny: deniedThreads })),
+    { id: client.user, allow: ticketAccess },
   ];
 }
 const privateReply = content => ({ content, flags: MessageFlags.Ephemeral });
@@ -411,7 +421,7 @@ async function openTicket(interaction, category) {
       name: 'ticket-' + category,
       type: ChannelType.GuildText,
       parent: TICKET_CATEGORY_ID,
-      permissionOverwrites: ticketPermissions({ owner, category }),
+      permissionOverwrites: await ticketPermissions(interaction.guild, { owner, category }),
     });
     let id;
     try {
@@ -940,6 +950,7 @@ client.on(Events.ChannelDelete, channel => {
 });
 client.on(Events.Error, console.error);
 await client.login(DISCORD_TOKEN);
+
 
 
 
