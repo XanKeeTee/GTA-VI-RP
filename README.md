@@ -48,9 +48,9 @@ Usa TICKET_CATEGORY_ID para Tickets · Sin asignar. Crea otra categoría para Ti
 
 Crea un foro privado de revisión, separado del archivo, con las etiquetas Fallo y Sugerencia. Da acceso al equipo de revisión y permite que el bot cree publicaciones. Añade su ID a TICKET_FEEDBACK_FORUM_ID y reinicia. Dentro de un ticket abierto, el staff puede ejecutar /enviar-a-revision y elegir el tipo y redactar el resumen. La publicación incluye el formulario inicial y copia los mensajes visibles, con enlaces y archivos adjuntos, tal como estaban al ejecutar el comando.
 
-## Paneles por canal y cambio de servidor
+## Panel general y cambio de servidor
 
-Ejecuta /panel-tickets con tipo Soporte en el canal de soporte, Apelar sanción en el canal de apelaciones y Solicitud de CK en el canal de CK. El modo General publica el menú de todas las categorías.
+Ejecuta /panel-tickets en un único canal de ayuda. El menú reúne todas las categorías y abre el formulario correspondiente.
 
 Para cambiar de servidor, instala la misma app de Discord allí y configura GUILD_ID, STAFF_ROLE_ID, TICKET_CATEGORY_ID, TICKET_REVIEW_CATEGORY_ID y los seis IDs de archivo con los valores nuevos. Configura TICKET_FEEDBACK_FORUM_ID si usas el foro de revisión. Usa TICKET_DB_NAME=tickets-produccion.sqlite para separar los datos de producción de la base de pruebas y guarda ambas en el volumen persistente.
 

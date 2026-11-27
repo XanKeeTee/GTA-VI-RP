@@ -148,11 +148,8 @@ const commands = [
     .addIntegerOption(option => option.setName('pagina').setDescription('Página del historial').setMinValue(1).setMaxValue(1000000)),
 
   new SlashCommandBuilder().setName('bandeja').setDescription('Consulta los tickets abiertos del staff'),
-  new SlashCommandBuilder().setName('panel-tickets').setDescription('Publica un panel de tickets')
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-    .addStringOption(option => option.setName('tipo').setDescription('Elige qué formulario abre este panel')
-      .addChoices({ name: 'Soporte', value: 'soporte' }, { name: 'Apelar sanción', value: 'apelacion' },
-        { name: 'Solicitud de CK', value: 'ck' }, { name: 'General', value: 'general' })),
+  new SlashCommandBuilder().setName('panel-tickets').setDescription('Publica el panel general de tickets')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName('historial-ticket').setDescription('Exporta el historial de un ticket')
     .addIntegerOption(option => option.setName('numero').setDescription('Número del ticket').setMinValue(1).setRequired(true)),
 ];
@@ -717,19 +714,6 @@ async function handleInteraction(interaction) {
     }
     if (interaction.commandName === 'panel-tickets') {
       if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)) return interaction.reply(privateReply('Permiso insuficiente.'));
-      const type = interaction.options.getString('tipo');
-      if (type && type !== 'general') {
-        const panels = {
-          soporte: ['Ticket de soporte', 'Cuéntanos qué problema tienes y el equipo te atenderá en privado.', 'Abrir ticket de soporte'],
-          apelacion: ['Apelar una sanción', 'Indica qué sanción quieres apelar y explica por qué pides que se revise.', 'Apelar sanción'],
-          ck: ['Solicitudes de CK', 'Indica el tipo de CK, los personajes implicados y el contexto de la solicitud.', 'Solicitar CK'],
-        };
-        const [title, description, label] = panels[type];
-        return interaction.reply({
-          embeds: [{ color: 0x40cbb0, title, description, footer: { text: 'Se abrirá un ticket privado con el equipo.' } }],
-          components: [row(button('tickets:form:' + type, label, ButtonStyle.Primary).setEmoji(options[type][0]))],
-        });
-      }
       return interaction.reply({
         embeds: [{ color: 0x40cbb0, author: { name: interaction.guild.name },
           title: 'Centro de ayuda', description: 'Elige el motivo de tu consulta. Se abrirá un canal privado contigo y el equipo.',
@@ -759,10 +743,11 @@ async function handleInteraction(interaction) {
       return interaction.editReply({ files: [{ attachment, name: 'ticket-' + ticket.id + '.json' }] });
     }
   }
+  if (interaction.isButton() && interaction.customId.startsWith('tickets:form:')) {
+    return interaction.reply(privateReply('Abre tu ticket desde el panel general del Centro de ayuda.'));
+  }
   const selectedCategory = interaction.isStringSelectMenu() && interaction.customId === 'tickets:category'
-    ? interaction.values[0]
-    : interaction.isButton() && interaction.customId.startsWith('tickets:form:')
-      ? interaction.customId.split(':')[2] : null;
+    ? interaction.values[0] : null;
   if (selectedCategory && Object.hasOwn(categories, selectedCategory)) {
     return interaction.showModal(new ModalBuilder().setCustomId('tickets:open:' + selectedCategory)
       .setTitle(categories[selectedCategory]).addComponents(...formRows(selectedCategory)));
