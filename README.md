@@ -77,4 +77,4 @@ Dentro de una apelación vinculada, /invitar-sancionador permite que Moderación
 
 El bot publica entradas y salidas de miembros humanos en MEMBER_LOG_CHANNEL_ID. Activa Server Members Intent en el portal de Discord y concede al bot Ver canal, Enviar mensajes e Insertar enlaces en el canal de registro.
 
-Para identificar invitaciones, habilita también **Server Members Intent** y **Guild Invites Intent** en Developer Portal. El bot necesita gestionar invitaciones para leer sus usos y Ver registro de auditoría para distinguir salidas voluntarias de expulsiones o baneos. Las invitaciones de un solo uso, ya eliminadas, o usos simultáneos pueden quedar sin atribución.
+Para identificar invitaciones, habilita **Server Members Intent** en Developer Portal. El bot ya solicita Guild Invites Intent al conectarse. El bot necesita gestionar invitaciones para leer sus usos y Ver registro de auditoría para distinguir salidas voluntarias de expulsiones o baneos. Las invitaciones de un solo uso, ya eliminadas, o usos simultáneos pueden quedar sin atribución.
